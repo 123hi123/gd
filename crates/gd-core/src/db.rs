@@ -5,6 +5,9 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+/// 同一個目錄跳到第幾次時,第一次問「要不要 link」。
+const FIRST_LINK_OFFER: u64 = 5;
+
 pub struct KeyStore {
     conn: Connection,
 }
@@ -44,9 +47,16 @@ impl KeyStore {
                 format!("cannot resolve path '{}': {e}", path.display()),
             ))
         })?;
+        let path_str = canonical.to_string_lossy();
         self.conn.execute(
             "INSERT OR REPLACE INTO links (alias, path) VALUES (?1, ?2)",
-            params![alias, canonical.to_string_lossy().as_ref()],
+            params![alias, path_str],
+        )?;
+        // 已經 link 了,「要不要 link」的次數就作廢。之後若 unlink 會重新從 0 數起,
+        // 不會馬上又被問。
+        self.conn.execute(
+            "DELETE FROM link_offers WHERE path = ?1",
+            params![path_str],
         )?;
         Ok(())
     }
@@ -88,6 +98,52 @@ impl KeyStore {
             })
             .unwrap();
         rows.filter_map(Result::ok).collect()
+    }
+
+    /// 已經有 link 指著這個目錄了嗎(任何名稱都算)。
+    pub fn is_linked(&self, path: &Path) -> bool {
+        self.conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM links WHERE path = ?1)",
+                params![path.to_string_lossy()],
+                |row| row.get(0),
+            )
+            .unwrap_or(false)
+    }
+
+    // --- Link offers(「常來這裡,要不要 link?」)---
+    //
+    // 次數獨立放一張表,不沿用 `dirs` 的 visits / selections:那裡混著 agent 還會
+    // 寫紀錄的年代留下的數字,而且 `dirs` 的查詢靠 covering index,不能隨便加欄位。
+
+    /// 記一次「人」的跳轉,回傳 (累計次數, 到第幾次要問)。後者 `None` = 使用者
+    /// 選了不再問。
+    pub fn count_jump(&mut self, path: &Path) -> Result<(u64, Option<u64>), Error> {
+        Ok(self.conn.query_row(
+            "INSERT INTO link_offers (path, jumps, ask_at) VALUES (?1, 1, ?2)
+             ON CONFLICT(path) DO UPDATE SET jumps = jumps + 1
+             RETURNING jumps, ask_at",
+            params![path.to_string_lossy(), FIRST_LINK_OFFER],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?)
+    }
+
+    /// 使用者拒絕:門檻 ×10(5 → 50 → 500 → …)。
+    pub fn postpone_link_offer(&mut self, path: &Path) -> Result<(), Error> {
+        self.conn.execute(
+            "UPDATE link_offers SET ask_at = ask_at * 10 WHERE path = ?1",
+            params![path.to_string_lossy()],
+        )?;
+        Ok(())
+    }
+
+    /// 使用者選了「這個路徑不再問」。
+    pub fn mute_link_offer(&mut self, path: &Path) -> Result<(), Error> {
+        self.conn.execute(
+            "UPDATE link_offers SET ask_at = NULL WHERE path = ?1",
+            params![path.to_string_lossy()],
+        )?;
+        Ok(())
     }
 
     /// 查詢時發現路徑已不存在的「順手修正」:純索引列(無任何歷史)直接
@@ -851,6 +907,11 @@ fn init_schema(conn: &Connection) -> Result<(), Error> {
         CREATE TABLE IF NOT EXISTS settings (
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS link_offers (
+            path TEXT PRIMARY KEY,
+            jumps INTEGER NOT NULL,
+            ask_at INTEGER -- NULL = 不再問
         );",
     )?;
     // 索引純粹是效能設施,不是正確性的前提:少了它每次查詢慢幾十毫秒,但答案
@@ -976,4 +1037,60 @@ fn migrate_from_json(conn: &Connection, dir: &Path) -> Result<(), Error> {
     );
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 每個測試用自己的 DB 目錄,結束就刪。
+    fn with_store(tag: &str, test: impl FnOnce(&mut KeyStore, &Path)) {
+        let dir = std::env::temp_dir().join(format!("gd-db-{tag}-{}", std::process::id()));
+        let mut store = KeyStore::open(Some(&dir)).unwrap();
+        test(&mut store, &dir);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn refusing_pushes_the_offer_out_tenfold() {
+        with_store("tenfold", |store, dir| {
+            let p = Path::new("/some/dir");
+            for n in 1..=5 {
+                assert_eq!(store.count_jump(p).unwrap(), (n, Some(5)));
+            }
+            store.postpone_link_offer(p).unwrap();
+            assert_eq!(store.count_jump(p).unwrap(), (6, Some(50)));
+            store.postpone_link_offer(p).unwrap();
+            // 另開一條連線:次數和門檻都真的寫進檔案了
+            let mut reopened = KeyStore::open(Some(dir)).unwrap();
+            assert_eq!(reopened.count_jump(p).unwrap(), (7, Some(500)));
+        });
+    }
+
+    #[test]
+    fn muting_only_affects_that_path() {
+        with_store("mute", |store, _| {
+            let (muted, other) = (Path::new("/a"), Path::new("/b"));
+            store.count_jump(muted).unwrap();
+            store.count_jump(other).unwrap();
+            store.mute_link_offer(muted).unwrap();
+            assert_eq!(store.count_jump(muted).unwrap(), (2, None));
+            assert_eq!(store.count_jump(other).unwrap(), (2, Some(5)));
+        });
+    }
+
+    #[test]
+    fn linking_starts_the_count_over() {
+        with_store("clear", |store, dir| {
+            let p = std::fs::canonicalize(dir).unwrap();
+            assert!(!store.is_linked(&p));
+            for _ in 0..5 {
+                store.count_jump(&p).unwrap();
+            }
+            store.add_link("anything", &p).unwrap();
+            assert!(store.is_linked(&p));
+            store.remove_link("anything").unwrap();
+            assert_eq!(store.count_jump(&p).unwrap(), (1, Some(5)));
+        });
+    }
 }

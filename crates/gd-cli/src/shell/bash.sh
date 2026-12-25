@@ -7,6 +7,11 @@ __gd_hook() {
 PROMPT_COMMAND="__gd_hook;${PROMPT_COMMAND}"
 
 gd() {
+    # 非互動式 shell = agent 或腳本(Claude Code 會把 alias cd=gd 一起帶進去)。它們的
+    # cd 必須就是原生 cd:不搜尋、不套 link、不記錄,`cd config` 也是指 ./config。
+    # 在那裡要用 gd 的子指令,打 `command gd list`。
+    [[ $- == *i* ]] || { builtin cd "$@"; return; }
+
     case "$1" in
         link|unlink|config|list|clean|export|init|doctor|setup|"--update"|boost|unboost|version|help|hook|"-h"|"--help"|"-V"|"--version")
             __gd_bin "$@"

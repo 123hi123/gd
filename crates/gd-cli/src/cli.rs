@@ -13,13 +13,17 @@ pub struct Cli {
     pub command: Option<Command>,
 
     /// Directory name keywords to search (space-separated, all must match)
-    #[arg(value_name = "QUERY", conflicts_with = "command")]
+    #[arg(value_name = "QUERY")]
     pub query: Vec<String>,
 
     /// Rebuild gd from its source checkout and reinstall gd + gd-daemon (developers).
     /// A flag rather than a subcommand so that `cd update` still means "a directory named update".
     #[arg(long, conflicts_with = "query")]
     pub update: bool,
+
+    /// Ignore links for this one jump, typed as `gd <key> -uk` (the link itself is kept)
+    #[arg(long, requires = "query")]
+    pub uk: bool,
 
     /// Override data directory
     #[arg(long, global = true)]

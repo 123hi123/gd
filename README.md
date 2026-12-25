@@ -123,6 +123,7 @@ gd                  # go home
 gd src              # local ./src/ exists? jump instantly
 gd config           # no local match? fuzzy-search, pick from TUI
 gd proj             # picked before? ranked first — always
+gd proj -uk         # ignore links, just this once
 gd /tmp             # full path? jump directly
 gd ../lib           # relative path? jump directly
 gd -                # previous directory
@@ -145,6 +146,7 @@ gd -                # previous directory
 
 ```
 gd <query>              search and jump
+gd <query> -uk          ignore links for this one jump
 gd link <alias> <path>  create shortcut
 gd unlink <alias>       remove shortcut
 gd boost [path]         boost ranking (default: cwd, 5x)
@@ -171,12 +173,13 @@ gd --update             rebuild and restart (developers)
 
 - **Frecency** — frequency × recency with time decay. The dirs you live in rise to the top on their own; the ones you've abandoned quietly sink.
 - **Your picks always win** — a directory you've selected once outranks any never-selected index match, regardless of match quality.
-- **Pin what matters** — `gd link` for permanent shortcuts, `gd boost` to weight a whole subtree the way you think about it.
+- **Pin what matters** — `gd link` for permanent shortcuts, `gd boost` to weight a whole subtree the way you think about it. Forgot to? On your 5th jump to the same directory gd offers to link it; say no and it waits for the 50th, then the 500th, or never asks about that path again.
 
 **Never the wrong guess**
 
 - **You choose, gd suggests** — when several directories match, an interactive TUI picker lets you pick the right one; gd never silently jumps somewhere wrong.
 - **Best match where your eyes rest** — the picker opens inline right where you typed, with the top result on the very line your cursor is on and the rest flowing downward, so your gaze never has to move. Prefer a full-screen list? `gd config layout traditional` (or `centered`).
+- **Agents get plain `cd`** — in a non-interactive zsh, bash, fish or nushell (Claude Code and other agents, scripts) `gd` is exactly the builtin `cd`: no search, no links, nothing recorded. They can't land in the wrong directory or distort your ranking. To run a gd command from there: `command gd list`.
 - **No dead ends** — paths that no longer exist are filtered out at query time, so you're never offered a folder that's already gone.
 - **`cd`, only better** — local `./src`, absolute `/paths`, `../relative`, `gd -`, and bare `gd` for home all still work. Alias `cd=gd` and lose nothing.
 

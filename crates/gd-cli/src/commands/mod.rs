@@ -7,6 +7,7 @@ pub mod hook;
 pub mod init;
 pub mod jump;
 pub mod link;
+pub mod link_offer;
 pub mod list;
 pub mod setup;
 pub mod update;

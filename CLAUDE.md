@@ -11,12 +11,13 @@ gd-daemon       — fanotify filesystem watcher + index builder (CAP_SYS_ADMIN +
 
 ## Key paths
 
-- DB: `~/.local/share/gd/gd.db` (SQLite — unified index + history + links + boosts)
+- DB: `~/.local/share/gd/gd.db` (SQLite — unified index + history + links + boosts + link offers)
 - Service: `~/.config/systemd/user/gd-daemon.service`
 
 ## Development workflow
 
-**After any code change, run `gd --update` (from any directory) to deploy to the local system.**
+**After any code change, run `command gd --update` (from any directory) to deploy to the local system.**
+(`command` matters in an agent's shell: there the `gd` wrapper is just the builtin `cd`, see "Humans vs agents".)
 
 `gd --update` does: cargo build --release in the checkout you are in (cwd or any ancestor; falls back to the checkout baked in at build time, so it works from any directory) → stop daemon → install binaries next to the running `gd` (`~/.local/bin` or `~/.cargo/bin`, whichever it lives in) → setcap → rewrite the unit with that ExecStart → restart daemon (downtime is seconds, so no catchup rescan).
 
@@ -36,10 +37,35 @@ Either way, after installing a new `gd` run `exec $SHELL` (or open a new termina
 
 ## Search priority (TUI ordering)
 
-1. **Links** — `gd link <alias> <path>` manual bindings (score: MAX)
+1. **Links** — `gd link <alias> <path>` manual bindings (score: MAX); `gd <key> -uk` ignores them for one jump
 2. **History (selected)** — paths picked via gd before, ranked by selection count (score: 1000+)
 3. **History (visited)** — paths cd'd into but never selected via gd (score: visits × decay)
 4. **Index/scan** — from daemon's filesystem index, lowest priority (score: 0.1–0.5)
+
+## Humans vs agents
+
+Agents (Claude Code etc.) source a snapshot of the user's rc file, so `alias cd=gd`
+follows them. Two layers keep them out:
+
+1. **Shell wrappers** (`src/shell/*`): non-interactive shell → builtin `cd`, nothing
+   else (zsh, bash, fish, nu; `pwsh.ps1` does not have this yet). Never let subcommands through there: `cd config && rm …` has to fail when
+   `./config` is missing, not print the settings and return 0.
+2. **`jump.rs::finish`**: stderr is not a TTY → print the path, record nothing.
+   Covers `command gd foo` and agents still holding an old wrapper. Every
+   successful jump must leave through `finish`.
+
+## Link offers
+
+On the 5th jump to a directory `link_offer.rs` asks whether to link it. Refusing
+multiplies the threshold by 10 (50, 500, …); "don't ask" stores `ask_at = NULL`.
+
+- Counts live in `link_offers`, not in `dirs`: `dirs` still holds numbers from when
+  agents were recorded, and its queries depend on covering indexes.
+- The question appears unannounced, so stray keys must never answer it: Enter does
+  nothing, and it is skipped (asked next time) if anything is typed within 300 ms.
+- Also skipped when gd runs in a background job (`cd foo && make &`): changing the
+  terminal settings from there gets the whole job suspended.
+- A failure in there must never cost the user the jump itself.
 
 ## Constraints
 

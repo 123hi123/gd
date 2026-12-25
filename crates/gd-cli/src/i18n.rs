@@ -1,5 +1,5 @@
-//! Two-language strings for the interactive surfaces — the `gd config` editor
-//! and the directory picker. Scope is deliberately small: only the screens the
+//! Two-language strings for the interactive surfaces — the `gd config` editor,
+//! the directory picker and the link offer. Scope is deliberately small: only the screens the
 //! user actually drives are translated; every other command stays English.
 //!
 //! The active language is the stored `language` setting. When it is unset we

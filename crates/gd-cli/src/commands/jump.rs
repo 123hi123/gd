@@ -31,7 +31,8 @@ fn history_base(selections: u64, visits: u64, decay: f64) -> f64 {
     }
 }
 
-pub fn run(store: &mut KeyStore, query: &str) -> Result<()> {
+/// `skip_links` 來自 `gd <key> -uk`:這一次當作沒有任何 link,link 本身不動。
+pub fn run(store: &mut KeyStore, query: &str, skip_links: bool) -> Result<()> {
     // A query containing '/' is a filesystem path, not a basename search (gd
     // only ever matches basenames). Resolve it directly, *before* splitting into
     // keywords — otherwise a path with a space (e.g. "qwen 協議/foo") splits into
@@ -46,25 +47,19 @@ pub fn run(store: &mut KeyStore, query: &str) -> Result<()> {
         };
         if resolved.is_dir() {
             let target = std::fs::canonicalize(&resolved).unwrap_or(resolved);
-            store.record_selection(&target);
-            store.save()?;
-            println!("{}", target.display());
-        } else {
-            eprintln!("gd: not a directory: {query}");
-            process::exit(1);
+            return finish(store, query, &target);
         }
-        return Ok(());
+        eprintln!("gd: not a directory: {query}");
+        process::exit(1);
     }
 
     let keywords: Vec<&str> = query.split_whitespace().collect();
 
     if keywords.len() <= 1 {
-        if let Some(path) = store.get_link(query) {
+        let link = if skip_links { None } else { store.get_link(query) };
+        if let Some(path) = link {
             if path.exists() {
-                store.record_selection(&path);
-                store.save()?;
-                println!("{}", path.display());
-                return Ok(());
+                return finish(store, query, &path);
             }
         }
 
@@ -72,15 +67,12 @@ pub fn run(store: &mut KeyStore, query: &str) -> Result<()> {
             let local = cwd.join(query);
             if local.is_dir() {
                 let target = std::fs::canonicalize(&local).unwrap_or(local);
-                store.record_selection(&target);
-                store.save()?;
-                println!("{}", target.display());
-                return Ok(());
+                return finish(store, query, &target);
             }
         }
     }
 
-    let mut results = gather_results(store, &keywords);
+    let mut results = gather_results(store, &keywords, skip_links);
 
     if results.is_empty() {
         results = fuzzy_fallback(store, &keywords);
@@ -145,10 +137,22 @@ pub fn run(store: &mut KeyStore, query: &str) -> Result<()> {
         process::exit(1);
     }
 
-    store.record_selection(&selected);
-    store.save()?;
+    finish(store, query, &selected)
+}
 
-    println!("{}", selected.display());
+/// 每一次成功的跳轉都從這裡出去:記錄、次數到了就問要不要 link,最後把路徑印給
+/// shell 去 cd。
+///
+/// stderr 不是終端機 = 呼叫的是 agent 或腳本:照樣回答路徑,但不留任何紀錄,
+/// 使用者的排名才不會被洗掉。新的 shell wrapper 已經讓非互動式 shell 直接走原生
+/// cd,這裡擋的是繞過它的呼叫(`command gd foo`)和還帶著舊 wrapper 的 agent。
+fn finish(store: &mut KeyStore, query: &str, target: &Path) -> Result<()> {
+    if is_interactive() {
+        store.record_selection(target);
+        store.save()?;
+        super::link_offer::run(store, query, target);
+    }
+    println!("{}", target.display());
     Ok(())
 }
 
@@ -189,7 +193,7 @@ fn prune_dead_top(store: &KeyStore, results: &mut Vec<SearchResult>, k: usize) {
     }
 }
 
-fn gather_results(store: &KeyStore, keywords: &[&str]) -> Vec<SearchResult> {
+fn gather_results(store: &KeyStore, keywords: &[&str], skip_links: bool) -> Vec<SearchResult> {
     let mut results = Vec::new();
 
     // boosts 整張表先撈一次(實務上就幾列),之後純記憶體比對。以前這裡是
@@ -210,7 +214,8 @@ fn gather_results(store: &KeyStore, keywords: &[&str]) -> Vec<SearchResult> {
         let query = keywords.first().copied().unwrap_or("");
         let query_lower = query.to_lowercase();
 
-        if let Some(path) = store.get_link(query) {
+        let link = if skip_links { None } else { store.get_link(query) };
+        if let Some(path) = link {
             if path.exists() {
                 results.push(SearchResult {
                     path,
